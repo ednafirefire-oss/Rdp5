@@ -1,0 +1,64 @@
+name: "macOS 14"
+
+on:
+  workflow_dispatch:
+
+jobs:
+  macos-rdp:
+    name: "macOS Sonoma Real"
+    runs-on: macos-14
+    timeout-minutes: 120
+    steps:
+      - name: 1. Ativar VNC Nativo da Apple (Porta 5900)
+        run: |
+          VNC_PW="Samurai1"
+          sudo /System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Resources/kickstart \
+            -activate -configure -access -on -users "$(whoami)" -privs -all \
+            -clientopts -setvnclegacy -vnclegacy yes -setvncpw -vncpw "$VNC_PW" \
+            -restart -agent -menu
+          echo "$VNC_PW" | perl -e 'chomp($p=<>); @k=unpack("C*", $p); for(@k){$_^=0x17} print pack("C*", @k)' | sudo tee /Library/Preferences/com.apple.VNCSettings.txt >/dev/null || true
+
+      - name: 2. Abrir Simulador oficial de iPhone e Safari
+        run: |
+          UDID=$(xcrun simctl list devices available | grep -E "iPhone (15|16|14)" | head -n1 | grep -oE '[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}')
+          if [ -n "$UDID" ]; then
+            xcrun simctl boot "$UDID" || true
+            open -a Simulator
+          fi
+          open -a Safari "https://www.google.com" || true
+
+      - name: 3. Subir Link no Navegador (noVNC) e Endereco RealVNC
+        run: |
+          brew install novnc websockify cloudflared
+
+          NOVNC_WEB="$(brew --prefix novnc)/share/novnc"
+          if [ ! -d "$NOVNC_WEB" ]; then
+            git clone --depth 1 https://github.com/novnc/noVNC.git /tmp/noVNC
+            NOVNC_WEB="/tmp/noVNC"
+          fi
+
+          nohup websockify --web "$NOVNC_WEB" 6080 127.0.0.1:5900 >/tmp/ws.log 2>&1 &
+          nohup cloudflared tunnel --no-autoupdate --url http://127.0.0.1:6080 >/tmp/cf.log 2>&1 &
+          nohup ssh -T -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ServerAliveInterval=15 -p 443 -R 0:127.0.0.1:5900 tcp@free.pinggy.io >/tmp/pinggy.log 2>&1 &
+
+          CF_URL=""
+          VNC_ADDR=""
+          for i in $(seq 1 25); do
+            sleep 2
+            [ -z "$CF_URL" ] && CF_URL=$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' /tmp/cf.log 2>/dev/null | head -n1)
+            [ -z "$VNC_ADDR" ] && VNC_ADDR=$(grep -oE 'tcp://[a-zA-Z0-9.-]+:[0-9]+' /tmp/pinggy.log 2>/dev/null | head -n1 | sed 's|tcp://||')
+            if [ -n "$CF_URL" ] && [ -n "$VNC_ADDR" ]; then break; fi
+          done
+
+          echo "=========================================="
+          echo "  MACOS 14 + SIMULADOR IPHONE ONLINE!     "
+          echo "=========================================="
+          echo "ABRIR NO NAVEGADOR : ${CF_URL}/vnc.html?autoconnect=1&resize=remote&password=Samurai1"
+          echo "ENDERECO REALVNC   : ${VNC_ADDR}"
+          echo "SENHA VNC          : Samurai1"
+          echo "=========================================="
+
+          while true; do
+            sleep 60
+            echo "macOS Online..."
+          done
